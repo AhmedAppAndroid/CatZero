@@ -1,10 +1,9 @@
+
 name: CatZero Android Build
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 
@@ -17,50 +16,37 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: 'platform-tools emulator'
 
       - name: Install Android SDK packages
         run: |
           sdkmanager \
-            "platform-tools" \
             "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "emulator"
-
-      - name: Install Android TV emulator image
-        run: |
-          if sdkmanager --list | grep -q \
-            "system-images;android-35;android-tv;x86_64"; then
-            sdkmanager \
-              "system-images;android-35;android-tv;x86_64"
-          else
-            echo "Android TV image is not available for this SDK version."
-            echo "The APK build will continue."
-          fi
+            "build-tools;35.0.0"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build CatZero APK
-        run: |
-          gradle --no-daemon clean assembleDebug
+      - name: Build CatZero
+        run: gradle --no-daemon assembleDebug
 
-      - name: Upload CatZero APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CatZero-APK
