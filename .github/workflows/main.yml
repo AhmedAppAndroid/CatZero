@@ -1,18 +1,29 @@
-name: CatZero Complete Build
+
+name: CatZero Android Build
 
 on:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
   pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: catzero-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build CatZero APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
@@ -28,277 +39,63 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
-          packages: 'platform-tools emulator'
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
-      - name: Install Android SDK Packages
-        run: |
-          sdkmanager \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Install Python Pillow
-        run: pip install pillow
-
-      - name: Extract CatZero ZIP
+      - name: Check Project Files
+        shell: bash
         run: |
-          mkdir -p catzero-source
+          set -e
+          test -f settings.gradle
+          test -f build.gradle
+          test -f gradle.properties
+          test -f app/build.gradle
+          test -f app/src/main/AndroidManifest.xml
+          test -f app/src/main/java/com/catzero/app/MainActivity.java
+          echo "CatZero project structure is valid."
 
-          ZIP=$(find . -maxdepth 3 \
-            -type f -name 'CatZero*.zip' \
-            -print -quit)
-
-          if [ -z "$ZIP" ]; then
-            echo "CatZero ZIP not found!"
-            exit 1
-          fi
-
-          unzip -o "$ZIP" -d catzero-source
-
-      - name: Find CatZero Project
-        id: project
+      - name: Check Android SDK
         run: |
-          ROOT=$(find catzero-source -type f \
-            \( -name settings.gradle \
-            -o -name settings.gradle.kts \) \
-            -print -quit)
+          java -version
+          gradle --version
+          adb version
+          sdkmanager --list_installed
 
-          if [ -z "$ROOT" ]; then
-            echo "Gradle project not found!"
-            find catzero-source -maxdepth 5 -type f
-            exit 1
-          fi
+      - name: Run Android Lint
+        run: gradle --no-daemon lintDebug
 
-          DIR=$(dirname "$ROOT")
+      - name: Build Debug APK
+        run: gradle --no-daemon clean assembleDebug
 
-          if [ ! -f "$DIR/app/build.gradle" ] && \
-             [ ! -f "$DIR/app/build.gradle.kts" ]; then
-            echo "App Gradle file not found!"
-            exit 1
-          fi
-
-          echo "project_dir=$DIR" >> "$GITHUB_OUTPUT"
-
-      - name: Create Cute CatZero Icon
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
+      - name: Verify APK
+        shell: bash
         run: |
-          python3 <<'PY'
-          import os
-          from PIL import Image, ImageDraw
-
-          project = os.environ["PROJECT_DIR"]
-          res = os.path.join(
-              project, "app/src/main/res"
-          )
-
-          sizes = {
-              "mipmap-mdpi": 48,
-              "mipmap-hdpi": 72,
-              "mipmap-xhdpi": 96,
-              "mipmap-xxhdpi": 144,
-              "mipmap-xxxhdpi": 192
-          }
-
-          def make_icon(size):
-              scale = size / 512
-              img = Image.new(
-                  "RGBA", (size, size), "#101B2B"
-              )
-              d = ImageDraw.Draw(img)
-
-              def coords(values):
-                  return tuple(int(v * scale) for v in values)
-
-              d.rounded_rectangle(
-                  coords((35, 35, 477, 477)),
-                  radius=int(85 * scale),
-                  fill="#173B50",
-                  outline="#36D6C5",
-                  width=max(2, int(12 * scale))
-              )
-
-              # Cat ears
-              d.polygon(
-                  [coords(p) for p in [
-                      (100, 210), (135, 65), (245, 160)
-                  ]],
-                  fill="#F5B95C"
-              )
-              d.polygon(
-                  [coords(p) for p in [
-                      (267, 160), (377, 65), (412, 210)
-                  ]],
-                  fill="#F5B95C"
-              )
-
-              # Friendly cat face
-              d.ellipse(
-                  coords((105, 130, 407, 420)),
-                  fill="#F5B95C"
-              )
-
-              # Inner ears
-              d.polygon(
-                  [coords(p) for p in [
-                      (142, 165), (153, 105), (205, 157)
-                  ]],
-                  fill="#F28C78"
-              )
-              d.polygon(
-                  [coords(p) for p in [
-                      (307, 157), (359, 105), (370, 165)
-                  ]],
-                  fill="#F28C78"
-              )
-
-              # Eyes
-              d.ellipse(
-                  coords((178, 245, 215, 290)),
-                  fill="#173B50"
-              )
-              d.ellipse(
-                  coords((297, 245, 334, 290)),
-                  fill="#173B50"
-              )
-
-              # Nose
-              d.polygon(
-                  [coords(p) for p in [
-                      (242, 310), (270, 310), (256, 330)
-                  ]],
-                  fill="#D96F79"
-              )
-
-              # Smile
-              d.arc(
-                  coords((218, 310, 256, 355)),
-                  0, 100,
-                  fill="#173B50",
-                  width=max(2, int(6 * scale))
-              )
-              d.arc(
-                  coords((256, 310, 294, 355)),
-                  80, 180,
-                  fill="#173B50",
-                  width=max(2, int(6 * scale))
-              )
-
-              # Whiskers
-              for y in (310, 340):
-                  d.line(
-                      [coords((135, y)), coords((195, y))],
-                      fill="#173B50",
-                      width=max(2, int(5 * scale))
-                  )
-                  d.line(
-                      [coords((317, y)), coords((377, y))],
-                      fill="#173B50",
-                      width=max(2, int(5 * scale))
-                  )
-
-              # Turquoise tech indicator
-              d.ellipse(
-                  coords((235, 425, 277, 467)),
-                  fill="#36D6C5"
-              )
-
-              return img
-
-          for folder, size in sizes.items():
-              directory = os.path.join(res, folder)
-              os.makedirs(directory, exist_ok=True)
-
-              icon = make_icon(size)
-              icon.save(
-                  os.path.join(directory, "ic_launcher.png")
-              )
-              icon.save(
-                  os.path.join(directory, "ic_launcher_round.png")
-              )
-
-          print("CatZero cute cat icons created!")
-          PY
-
-      - name: Connect Icon to Android Manifest
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
-        run: |
-          python3 <<'PY'
-          import os
-          import xml.etree.ElementTree as ET
-
-          manifest = os.path.join(
-              os.environ["PROJECT_DIR"],
-              "app/src/main/AndroidManifest.xml"
-          )
-
-          ET.register_namespace(
-              "android",
-              "http://schemas.android.com/apk/res/android"
-          )
-
-          tree = ET.parse(manifest)
-          root = tree.getroot()
-
-          ns = "{http://schemas.android.com/apk/res/android}"
-          app = root.find("application")
-
-          if app is None:
-              raise Exception("Application tag missing")
-
-          app.set(ns + "icon", "@mipmap/ic_launcher")
-          app.set(
-              ns + "roundIcon",
-              "@mipmap/ic_launcher_round"
-          )
-
-          tree.write(
-              manifest,
-              encoding="utf-8",
-              xml_declaration=True
-          )
-
-          print("Android icon connected!")
-          PY
-
-      - name: Build CatZero APK
-        run: |
-          gradle \
-            --no-daemon \
-            -p "${{ steps.project.outputs.project_dir }}" \
-            clean assembleDebug
-
-      - name: Find APK
-        id: apk
-        env:
-          PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
-        run: |
-          APK=$(find "$PROJECT_DIR" \
-            -type f \
-            -path '*/outputs/apk/debug/*.apk' \
-            -print -quit)
-
-          if [ -z "$APK" ]; then
-            echo "APK was not generated!"
-            exit 1
-          fi
-
-          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          set -e
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          echo "APK successfully created."
+          ls -lh "$APK"
 
       - name: Upload CatZero APK
         uses: actions/upload-artifact@v4
         with:
-          name: CatZero-APK
-          path: ${{ steps.apk.outputs.apk_path }}
+          name: CatZero-Android-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
 
       - name: Build Summary
+        if: always()
         run: |
-          echo "# CATZERO BUILD SUCCESS 🐱" >> "$GITHUB_STEP_SUMMARY"
-          echo "Cute CatZero icon generated." >> "$GITHUB_STEP_SUMMARY"
-          echo "Android APK built successfully." >> "$GITHUB_STEP_SUMMARY"
+          echo "## CatZero Build Report" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Android SDK: 35" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Java: 17" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Gradle: 8.9" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Build: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
