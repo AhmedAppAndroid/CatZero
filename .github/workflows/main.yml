@@ -1,4 +1,4 @@
-name: CatZero - Full Android Build
+name: CatZero APK Builder
 
 on:
   push:
@@ -16,13 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g"
-
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Java 17
@@ -34,66 +29,115 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Accept ALL Android SDK Licenses
-        shell: bash
+      - name: Accept Android SDK Licenses
         run: |
-          set -e
           yes | sdkmanager --licenses || true
-          sdkmanager --licenses
 
-      - name: Install Android SDK Packages
-        shell: bash
+      - name: Install Android SDK
         run: |
-          set -e
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Verify SDK Licenses
-        shell: bash
+      - name: Verify SDK
         run: |
-          set -e
-          sdkmanager --licenses
           test -d "$ANDROID_HOME/platforms/android-35"
           test -d "$ANDROID_HOME/build-tools/35.0.0"
-          echo "SDK packages and licenses verified."
+          echo "Android SDK ready."
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Check Project
+      - name: Find Or Extract CatZero Project
+        shell: bash
         run: |
           set -e
-          test -f settings.gradle
-          test -f build.gradle
-          test -f app/build.gradle
-          test -f app/src/main/AndroidManifest.xml
-          test -f app/src/main/java/com/catzero/app/MainActivity.java
+
+          echo "Searching for Gradle project..."
+
+          PROJECT_FILE=$(find . \
+            -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -not -path './.git/*' \
+            -print -quit)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "No Gradle project found. Searching ZIP files..."
+
+            mkdir -p extracted
+
+            while IFS= read -r ZIP_FILE; do
+              unzip -o "$ZIP_FILE" -d extracted
+            done < <(find . -maxdepth 3 -type f -name '*.zip')
+
+            PROJECT_FILE=$(find extracted \
+              -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \) \
+              -print -quit)
+          fi
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: CatZero Gradle project not found."
+            echo "Upload the extracted project files or a project ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Found project at: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Verify Project
+        run: |
+          set -e
+          test -f "$PROJECT_DIR/build.gradle" -o \
+               -f "$PROJECT_DIR/build.gradle.kts"
+
+          test -d "$PROJECT_DIR/app"
+
+          echo "CatZero project found."
 
       - name: Build APK
-        run: gradle --no-daemon clean assembleDebug
-
-      - name: Verify APK
         run: |
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          gradle --no-daemon \
+            -p "$PROJECT_DIR" \
+            clean assembleDebug
 
-      - name: Upload APK
+      - name: Find APK
+        shell: bash
+        run: |
+          set -e
+
+          APK=$(find "$PROJECT_DIR" \
+            -type f \
+            -path '*/build/outputs/apk/debug/*.apk' \
+            -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          ls -lh "$APK"
+
+      - name: Upload CatZero APK
         uses: actions/upload-artifact@v4
         with:
           name: CatZero-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.APK_PATH }}
           if-no-files-found: error
           retention-days: 14
 
-      - name: Build Report
+      - name: Build Summary
         if: always()
         run: |
-          echo "## CatZero Build Report" >> "$GITHUB_STEP_SUMMARY"
-          echo "Build status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "## CatZero Build" >> "$GITHUB_STEP_SUMMARY"
+          echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Java: 17" >> "$GITHUB_STEP_SUMMARY"
           echo "Android SDK: 35" >> "$GITHUB_STEP_SUMMARY"
           echo "Gradle: 8.9" >> "$GITHUB_STEP_SUMMARY"
