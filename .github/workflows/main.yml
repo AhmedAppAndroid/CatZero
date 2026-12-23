@@ -29,10 +29,9 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Accept SDK Licenses
-        run: |
-          yes | sdkmanager --licenses || true
+        run: yes | sdkmanager --licenses || true
 
-      - name: Install Android SDK
+      - name: Install SDK
         run: |
           sdkmanager \
             "platform-tools" \
@@ -48,53 +47,85 @@ jobs:
         shell: bash
         run: |
           set -e
-
           mkdir -p "$RUNNER_TEMP/catzero"
 
-          # Extract ZIP files from repository
           while IFS= read -r -d '' file; do
-            echo "Extracting: $file"
             unzip -o "$file" -d "$RUNNER_TEMP/catzero"
           done < <(find . -type f -name '*.zip' \
             -not -path './.git/*' -print0)
 
-          # Search repository and extracted files
           PROJECT_FILE=""
-
           for ROOT in "." "$RUNNER_TEMP/catzero"; do
             PROJECT_FILE=$(find "$ROOT" -type f \
               \( -name settings.gradle -o -name settings.gradle.kts \) \
-              -not -path '*/.git/*' \
-              -print -quit)
-
+              -not -path '*/.git/*' -print -quit)
             if [ -n "$PROJECT_FILE" ]; then
               break
             fi
           done
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: No Gradle settings file found."
-            echo "Repository files:"
-            find . -maxdepth 4 -type f | head -200
+            echo "ERROR: Gradle project not found"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$PROJECT_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found: $PROJECT_DIR"
 
-          echo "Project found: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
-
-      - name: Verify Project Structure
+      - name: Fix Java Type Conflicts
+        shell: bash
         run: |
           set -e
+          FILE="$PROJECT_DIR/app/src/main/java/com/catzero/app/MainActivity.java"
+          test -f "$FILE"
 
-          test -f "$PROJECT_DIR/app/build.gradle" || \
-          test -f "$PROJECT_DIR/app/build.gradle.kts"
+          python3 - "$FILE" <<'PY'
+          import re
+          import sys
 
+          path = sys.argv[1]
+
+          with open(path, encoding="utf-8") as f:
+              code = f.read()
+
+          # Fully qualify PendingIntent without changing existing imports.
+          code = re.sub(
+              r"(?<![\w.])PendingIntent\b",
+              "android.app.PendingIntent",
+              code
+          )
+
+          # Bluetooth callback must use Bluetooth's ScanResult.
+          code = re.sub(
+              r"(onScanResult\s*\([^)]*?\bint\s+\w+\s*,\s*)ScanResult\b",
+              r"\1android.bluetooth.le.ScanResult",
+              code,
+              flags=re.S
+          )
+
+          # Remaining unqualified ScanResult names are Wi-Fi results.
+          code = re.sub(
+              r"(?<![\w.])ScanResult\b",
+              "android.net.wifi.ScanResult",
+              code
+          )
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(code)
+
+          print("Java type names patched.")
+          print("Reviewing patched declarations:")
+          for number, line in enumerate(code.splitlines(), 1):
+              if "PendingIntent" in line or "ScanResult" in line:
+                  print(f"{number}: {line.strip()}")
+          PY
+
+      - name: Verify Project
+        run: |
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-
-          echo "Project structure verified."
+          test -f "$PROJECT_DIR/app/build.gradle" || \
+            test -f "$PROJECT_DIR/app/build.gradle.kts"
 
       - name: Build CatZero APK
         run: |
@@ -102,24 +133,17 @@ jobs:
             -p "$PROJECT_DIR" \
             clean assembleDebug
 
-      - name: Verify APK
+      - name: Find APK
         shell: bash
         run: |
           set -e
-
           APK=$(find "$PROJECT_DIR" -type f \
-            -path '*/outputs/apk/debug/*.apk' \
-            -print -quit)
-
-          if [ -z "$APK" ]; then
-            echo "APK not found!"
-            exit 1
-          fi
-
+            -path '*/outputs/apk/debug/*.apk' -print -quit)
+          test -n "$APK"
           echo "APK=$APK" >> "$GITHUB_ENV"
           ls -lh "$APK"
 
-      - name: Upload CatZero APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CatZero-APK
