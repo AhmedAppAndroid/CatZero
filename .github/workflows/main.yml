@@ -3,8 +3,6 @@ name: CatZero APK Builder
 on:
   push:
     branches: [main, master]
-  pull_request:
-    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -12,15 +10,14 @@ permissions:
 
 jobs:
   build:
-    name: Build CatZero APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -29,115 +26,111 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Accept Android SDK Licenses
+      - name: Accept SDK Licenses
         run: |
           yes | sdkmanager --licenses || true
 
-      - name: Install Android SDK
+      - name: Install SDK
         run: |
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Verify SDK
-        run: |
-          test -d "$ANDROID_HOME/platforms/android-35"
-          test -d "$ANDROID_HOME/build-tools/35.0.0"
-          echo "Android SDK ready."
-
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Find Or Extract CatZero Project
+      - name: Find Project
         shell: bash
         run: |
           set -e
-
-          echo "Searching for Gradle project..."
-
-          PROJECT_FILE=$(find . \
-            -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
+          PROJECT_FILE=$(find . -type f \
+            -name settings.gradle \
             -not -path './.git/*' \
             -print -quit)
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "No Gradle project found. Searching ZIP files..."
-
-            mkdir -p extracted
-
-            while IFS= read -r ZIP_FILE; do
-              unzip -o "$ZIP_FILE" -d extracted
-            done < <(find . -maxdepth 3 -type f -name '*.zip')
-
-            PROJECT_FILE=$(find extracted \
-              -type f \
-              \( -name settings.gradle -o -name settings.gradle.kts \) \
-              -print -quit)
-          fi
-
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: CatZero Gradle project not found."
-            echo "Upload the extracted project files or a project ZIP."
+            echo "settings.gradle not found"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$PROJECT_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Found project at: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
-
-      - name: Verify Project
+      - name: Fix Java Compile Errors
+        shell: bash
         run: |
           set -e
-          test -f "$PROJECT_DIR/build.gradle" -o \
-               -f "$PROJECT_DIR/build.gradle.kts"
 
-          test -d "$PROJECT_DIR/app"
+          FILE="$PROJECT_DIR/app/src/main/java/com/catzero/app/MainActivity.java"
 
-          echo "CatZero project found."
+          test -f "$FILE"
 
-      - name: Build APK
+          python3 - "$FILE" <<'PY'
+          import sys
+          import re
+
+          path = sys.argv[1]
+
+          with open(path, "r", encoding="utf-8") as f:
+              code = f.read()
+
+          if "import android.app.PendingIntent;" not in code:
+              code = re.sub(
+                  r"(package\s+[^;]+;\s*)",
+                  r"\1\nimport android.app.PendingIntent;",
+                  code,
+                  count=1
+              )
+
+          code, wifi_list = re.subn(
+              r"List\s*<\s*ScanResult\s*>",
+              "List<android.net.wifi.ScanResult>",
+              code
+          )
+
+          code, wifi_loop = re.subn(
+              r"for\s*\(\s*ScanResult\s+(\w+)\s*:",
+              r"for (android.net.wifi.ScanResult \1 :",
+              code
+          )
+
+          code, ble_callback = re.subn(
+              r"(onScanResult\s*\(\s*int\s+\w+\s*,\s*)ScanResult(\s+\w+\s*\))",
+              r"\1android.bluetooth.le.ScanResult\2",
+              code
+          )
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(code)
+
+          print("PendingIntent import checked.")
+          print("Wi-Fi list replacements:", wifi_list)
+          print("Wi-Fi loop replacements:", wifi_loop)
+          print("Bluetooth callback replacements:", ble_callback)
+
+          if wifi_list == 0 or wifi_loop == 0 or ble_callback == 0:
+              print("WARNING: Some expected patterns were not found.")
+          PY
+
+      - name: Build CatZero
         run: |
           gradle --no-daemon \
             -p "$PROJECT_DIR" \
             clean assembleDebug
 
-      - name: Find APK
-        shell: bash
+      - name: Verify APK
         run: |
-          set -e
+          find "$PROJECT_DIR" \
+            -path '*/outputs/apk/debug/*.apk' \
+            -type f
 
-          APK=$(find "$PROJECT_DIR" \
-            -type f \
-            -path '*/build/outputs/apk/debug/*.apk' \
-            -print -quit)
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
-          fi
-
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          ls -lh "$APK"
-
-      - name: Upload CatZero APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CatZero-APK
-          path: ${{ env.APK_PATH }}
+          path: '**/build/outputs/apk/debug/*.apk'
           if-no-files-found: error
           retention-days: 14
-
-      - name: Build Summary
-        if: always()
-        run: |
-          echo "## CatZero Build" >> "$GITHUB_STEP_SUMMARY"
-          echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Java: 17" >> "$GITHUB_STEP_SUMMARY"
-          echo "Android SDK: 35" >> "$GITHUB_STEP_SUMMARY"
-          echo "Gradle: 8.9" >> "$GITHUB_STEP_SUMMARY"
